@@ -65,6 +65,14 @@ struct VectorValidateOptions {
 class DecodedVector;
 
 /// Base class for all columnar-based vectors of any type.
+// BaseVector 是所有列式数据（Columnar Data）的顶级抽象基类。它定义了 Velox 向量（Vector）系统的核心接口和公共属性。
+// BaseVector 的主要作用是提供一套统一的接口来操作各种编码格式和数据类型的列式数据。
+// Velox 并不是简单地将所有数据存放在扁平数组中，为了优化性能和内存，它支持多种编码（Encoding），如：
+// Flat: 扁平存储（类似标准数组）
+// Dictionary: 字典编码（通过索引引用数据）
+// Constant: 常量编码（全列为一个值）
+// Lazy: 惰性加载（仅在需要时才读取数据）
+// BaseVector 屏蔽了这些底层存储结构的差异，使得计算算子（如 Filter, Project）可以用统一的方式处理数据。
 class BaseVector {
  public:
   BaseVector(const BaseVector&) = delete;
@@ -1031,6 +1039,7 @@ class BaseVector {
   BufferPtr nulls_;
   // Caches raw pointer to 'nulls->as<uint64_t>().
   const uint64_t* rawNulls_ = nullptr;
+ // 指向该向量所属的内存池，用于内存分配和跟踪。
   velox::memory::MemoryPool* pool_;
   tsan_atomic<vector_size_t> length_{0};
 

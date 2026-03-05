@@ -504,10 +504,14 @@ MemoryPool::Stats MemoryPoolImpl::statsLocked() const {
   stats.numCapacityGrowths = numCapacityGrowths_;
   return stats;
 }
-
+// 是 Velox 内存分配逻辑的核心入口，负责处理对齐校验、统计计费、内存预留、物理分配以及错误处理。
+// 该方法遵循“先记账，再分配”的原则。在真正调用底层分配器之前，它必须确保当前内存池有足够的配额（Quota），并在分配失败时能够优雅地回滚账目。
 void* MemoryPoolImpl::allocate(
     int64_t size,
     std::optional<uint32_t> alignment) {
+   // 检查用户请求的特定对齐要求（alignment）。
+  // 请求的对齐值必须是 2 的幂。
+  // 请求的对齐值不能超过该内存池在创建时设定的默认对齐值 alignment_（通常为 64 字节）。
   if (alignment.has_value()) {
     const auto alignmentValue = alignment.value();
     if (FOLLY_UNLIKELY(
@@ -521,11 +525,17 @@ void* MemoryPoolImpl::allocate(
           alignment_);
     }
   }
-
+  // 作用：这是一个宏，用于将 Stats 结构体中的 numAllocs 计数器加 1。
   CHECK_AND_INC_MEM_OP_STATS(this, Allocs);
+  // sizeAlign(size)：将请求的 size 向上取整到池定义的对齐边界。
   const auto alignedSize = sizeAlign(size);
+  // 调用内部的预留逻辑：
+  // 检查当前池及其父池的 usedBytes 加上本次请求后是否超过了 maxCapacity。
+  // 如果额度不足，会触发向仲裁器（Arbitrator）申请更多空间，甚至触发其他池的内存回收（Reclaim）。
   reserve(alignedSize);
+  // 通过底层的 allocator_（如 JEMalloc 封装）真正从操作系统申请内存。
   void* buffer = allocator_->allocateBytes(alignedSize, alignment_);
+  // 回滚：如果物理内存申请失败（例如系统内存耗尽），必须调用 release(alignedSize) 将 Step 3 中预留的账面额度退还。
   if (FOLLY_UNLIKELY(buffer == nullptr)) {
     release(alignedSize);
     handleAllocationFailure(

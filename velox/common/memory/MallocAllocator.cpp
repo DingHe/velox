@@ -260,10 +260,13 @@ bool MallocAllocator::growContiguousWithoutRetry(
       allocation.maxSize());
   return true;
 }
-
+// MemoryAllocator 基于标准内存分配函数（如 malloc）的一种直观实现。
+// 在 Velox 的内存分层体系中，MallocAllocator 的这个函数负责直接向操作系统申请字节级的连续内存。
 void* MallocAllocator::allocateBytesWithoutRetry(
     uint64_t bytes,
     uint16_t alignment) {
+  // 在物理分配前，先尝试更新 MallocAllocator 的已用内存统计。
+  // 行为：如果申请的 bytes 加上当前已用值超过了该分配器的 capacity_（总限额），则返回 false。
   if (!incrementUsage(bytes)) {
     auto errorMsg = fmt::format(
         "Failed to allocateBytes {}: Exceeded memory allocator "
@@ -274,6 +277,7 @@ void* MallocAllocator::allocateBytesWithoutRetry(
     setAllocatorFailureMessage(errorMsg);
     return nullptr;
   }
+  // 逻辑：调用静态方法校验 alignment 是否为 2 的幂，以及 bytes 是否是对齐值的整数倍。
   if (!isAlignmentValid(bytes, alignment)) {
     decrementUsage(bytes);
     VELOX_FAIL(
@@ -281,6 +285,8 @@ void* MallocAllocator::allocateBytesWithoutRetry(
         bytes,
         alignment);
   }
+  // 如果请求的对齐要求大于系统默认的最小对齐值（kMinAlignment），则调用 C11 标准的 ::aligned_alloc。
+  // 否则，直接使用标准的 ::malloc。
   void* result = (alignment > kMinAlignment) ? ::aligned_alloc(alignment, bytes)
                                              : ::malloc(bytes);
   if (FOLLY_UNLIKELY(result == nullptr)) {

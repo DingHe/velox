@@ -430,12 +430,14 @@ bool MmapAllocator::growContiguousWithoutRetry(
       allocation.maxSize());
   return true;
 }
-
+// MmapAllocator（或者是一个混合型分配器）中对 allocateBytesWithoutRetry 的具体实现。与之前纯粹调用 malloc 的实现不同，这段代码体现了 Velox 多级分配策略：根据申请内存的大小，动态选择最合适的物理分配方式。
 void* MmapAllocator::allocateBytesWithoutRetry(
     uint64_t bytes,
     uint16_t alignment) {
   alignmentCheck(bytes, alignment);
-
+  // 第一阶段：小额分配 (Malloc 路径)
+  // 逻辑：如果申请的字节数非常小（由 useMalloc 判断，通常小于一个页面），直接调用系统的 malloc。
+  // 目的：避免为极小的内存请求去操作复杂的页面管理结构，减少管理开销。
   if (useMalloc(bytes)) {
     auto* result = alignment > kMinAlignment ? ::aligned_alloc(alignment, bytes)
                                              : ::malloc(bytes);
@@ -447,7 +449,9 @@ void* MmapAllocator::allocateBytesWithoutRetry(
     }
     return result;
   }
-
+  // 第二阶段：中等分配 (Size Class 路径)
+  // 逻辑：如果请求大小在预定义的尺寸分级（Size Classes）范围内，分配器会寻找最接近且大于 bytes 的分级。
+  // 特点：它调用 allocateNonContiguousWithoutRetry 但要求结果必须是 1 个连续的 Run。这利用了池化好的页面，能够极大地减少内存碎片。
   if (bytes <= AllocationTraits::pageBytes(sizeClassSizes_.back())) {
     Allocation allocation;
     const auto numPages = roundUpToSizeClassSize(bytes, sizeClassSizes_);
@@ -463,7 +467,8 @@ void* MmapAllocator::allocateBytesWithoutRetry(
     allocation.clear();
     return run.data<char>();
   }
-
+  // 第三阶段：大额分配 (Contiguous 路径)
+  // 逻辑：如果请求超过了最大的 Size Class，则直接调用 allocateContiguousWithoutRetry 进行大块连续映射（通常是 mmap）。
   ContiguousAllocation allocation;
   auto numPages = AllocationTraits::numPages(bytes);
   if (!allocateContiguousWithoutRetry(numPages, nullptr, allocation)) {

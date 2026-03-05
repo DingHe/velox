@@ -329,12 +329,19 @@ bool MemoryAllocator::growContiguous(
   }
   return success;
 }
-
+// 这段代码实现了 MemoryAllocator 中最常用的字节级分配接口 allocateBytes。
+// 它的核心逻辑在于**“分配与缓存淘汰的联动”**：如果直接分配内存失败，它会尝试从注册的缓存（Cache）中腾出空间。
+// 该方法的作用是分配一块指定大小（bytes）且符合对齐要求（alignment）的连续内存。与底层实现的 allocateBytesWithoutRetry 不同，它是带重试机制的：它将内存分配器与 Cache 系统结合起来，当物理内存不足时，通过牺牲缓存数据来满足当前的内存需求。
 void* MemoryAllocator::allocateBytes(uint64_t bytes, uint16_t alignment) {
+  // 如果没有缓存（即 cache() 返回 nullptr），则直接调用底层子类实现的分配逻辑（不带重试），成功则返回指针，失败则返回 nullptr。
   if (cache() == nullptr) {
     return allocateBytesWithoutRetry(bytes, alignment);
   }
   void* result = nullptr;
+  // 计算需求：AllocationTraits::numPages(bytes) 将字节数转换为对应的页面数。
+  // 淘汰与回收：Cache 会根据 LRU 等策略释放一些缓存条目。释放出的页面会通过 acquired（一个 Allocation 对象）传递回分配器。
+  // 物理释放：freeNonContiguous(acquired) 将这些被淘汰的缓存页面真正标记为空闲。
+  // 再次尝试分配：在腾出空间后，闭包（Lambda）内部再次尝试调用 allocateBytesWithoutRetry。
   cache()->makeSpace(
       AllocationTraits::numPages(bytes), [&](Allocation& acquired) {
         freeNonContiguous(acquired);
